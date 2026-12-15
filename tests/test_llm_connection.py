@@ -121,6 +121,20 @@ class OpenAICompatibleLocalClientTests(unittest.TestCase):
         self.thread.join(timeout=2)
         self.server.server_close()
 
+    def test_reasoning_request_uses_selected_transport(self) -> None:
+        client = OpenAICompatibleLocalClient(LocalLLMConnection.create(self.base_url))
+        self.assertEqual(client.test_reasoning_effort("model", "high", "chat_template_kwargs"), "OK")
+        self.assertEqual(_OpenAICompatibleHandler.received_body["chat_template_kwargs"], {"reasoning_effort": "high"})
+        self.assertNotIn("reasoning_effort", _OpenAICompatibleHandler.received_body)
+        client.create_chat_completion("model", messages=[{"role": "user", "content": "hello"}], reasoning_effort="low", reasoning_effort_mode="chat_template_kwargs", allow_reasoning_effort_fallback=False)
+        self.assertEqual(_OpenAICompatibleHandler.received_body["chat_template_kwargs"], {"reasoning_effort": "low"})
+        self.assertNotIn("reasoning_effort", _OpenAICompatibleHandler.received_body)
+        client.test_reasoning_effort("model", "none", "top_level")
+        self.assertEqual(_OpenAICompatibleHandler.received_body["reasoning_effort"], "none")
+        client.test_reasoning_effort("model", "default", "chat_template_kwargs")
+        self.assertNotIn("chat_template_kwargs", _OpenAICompatibleHandler.received_body)
+        self.assertNotIn("reasoning_effort", _OpenAICompatibleHandler.received_body)
+
     def test_reads_models_and_runs_a_short_completion(self) -> None:
         connection = LocalLLMConnection.create(self.base_url, "temporary-secret")
         client = OpenAICompatibleLocalClient(connection)

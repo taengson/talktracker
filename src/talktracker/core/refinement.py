@@ -39,7 +39,8 @@ ReasoningEffortFallbackCallback = Callable[[], None]
 # deliberately represented as ``None`` at the API boundary so an
 # OpenAI-compatible server can retain its own configured default.
 REASONING_EFFORT_DEFAULT = "default"
-REASONING_EFFORT_CHOICES = (REASONING_EFFORT_DEFAULT, "medium", "low", "none")
+REASONING_EFFORT_CHOICES = (REASONING_EFFORT_DEFAULT, "high", "medium", "low", "minimal", "none", "off")
+REASONING_EFFORT_MODES = ("top_level", "chat_template_kwargs")
 
 # Keep each request small enough that a local model does not spend most of its
 # context window reasoning about one very long transcript.  We prefer utterance
@@ -94,14 +95,17 @@ class AIRefinementRequest:
     background: str = ""
     speaker_guides: tuple[SpeakerGuide, ...] = ()
     reasoning_effort: str = REASONING_EFFORT_DEFAULT
+    reasoning_effort_mode: str = "top_level"
 
     def normalized(self) -> "AIRefinementRequest":
         self.selection.validate()
         if not isinstance(self.reasoning_effort, str):
-            raise RefinementError("추론 강도는 기본, medium, low, none 중에서 선택해 주세요.")
+            raise RefinementError("추론 강도는 기본, high, medium, low, minimal, none, off 중에서 선택해 주세요.")
         reasoning_effort = self.reasoning_effort.strip().lower()
         if reasoning_effort not in REASONING_EFFORT_CHOICES:
-            raise RefinementError("추론 강도는 기본, medium, low, none 중에서 선택해 주세요.")
+            raise RefinementError("추론 강도는 기본, high, medium, low, minimal, none, off 중에서 선택해 주세요.")
+        if self.reasoning_effort_mode not in REASONING_EFFORT_MODES:
+            raise RefinementError("추론 강도 전달 방식을 확인해 주세요.")
         guides: list[SpeakerGuide] = []
         for guide in self.speaker_guides:
             speaker = guide.speaker.strip()
@@ -114,6 +118,7 @@ class AIRefinementRequest:
             background=self.background.strip(),
             speaker_guides=tuple(guides),
             reasoning_effort=reasoning_effort,
+            reasoning_effort_mode=self.reasoning_effort_mode,
         )
 
     @property
@@ -355,6 +360,7 @@ class TranscriptRefiner:
                 model,
                 messages_for("refine", attachment_source, attachment_name),
                 reasoning_effort=reasoning_effort,
+                reasoning_effort_mode=request.reasoning_effort_mode,
                 should_cancel=should_cancel,
             )
 
@@ -377,6 +383,7 @@ class TranscriptRefiner:
                 model,
                 messages_for("summary", summary_source, summary_name),
                 reasoning_effort=reasoning_effort,
+                reasoning_effort_mode=request.reasoning_effort_mode,
                 should_cancel=should_cancel,
             )
 
@@ -446,6 +453,7 @@ class TranscriptRefiner:
         messages: list[dict[str, str]],
         *,
         reasoning_effort: str | None,
+        reasoning_effort_mode: str,
         should_cancel: CancelCallback | None,
     ) -> str:
         assert self.client is not None
@@ -459,6 +467,7 @@ class TranscriptRefiner:
             max_tokens=None,
             json_mode=False,
             reasoning_effort=reasoning_effort,
+            **({"reasoning_effort_mode": reasoning_effort_mode} if reasoning_effort_mode != "top_level" else {}),
             reasoning_effort_retry_levels=(),
             retry_on_length=False,
             # A person explicitly chose this level. Do not quietly retry at

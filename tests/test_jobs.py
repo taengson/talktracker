@@ -49,6 +49,10 @@ class FakeLocalLLMClient:
     def test_connection(self, model: str) -> LocalLLMConnectionTest:
         return LocalLLMConnectionTest(model=model, response_preview="OK")
 
+    def test_reasoning_effort(self, model: str, effort: str, mode: str) -> str:
+        type(self).last_reasoning_check = (model, effort, mode)
+        return "OK"
+
     def create_chat_completion(
         self,
         model: str,
@@ -58,6 +62,7 @@ class FakeLocalLLMClient:
         max_tokens: int,
         json_mode: bool = False,
         reasoning_effort: str | None = None,
+        reasoning_effort_mode: str = "top_level",
         reasoning_effort_retry_levels: tuple[str, ...] = (),
         retry_on_length: bool = False,
         retry_reset_max_tokens: int | None = None,
@@ -72,6 +77,7 @@ class FakeLocalLLMClient:
             "model": model,
             "messages": messages,
             "reasoning_effort": reasoning_effort,
+            "reasoning_effort_mode": reasoning_effort_mode,
             "allow_reasoning_effort_fallback": allow_reasoning_effort_fallback,
         }
         if should_cancel and should_cancel():
@@ -260,6 +266,12 @@ class ServerPageTests(unittest.TestCase):
         self.assertIn('id="llm-url-options"', page)
         self.assertIn('id="ai-refinement"', page)
         self.assertIn('id="ai-reasoning"', page)
+        local_section = page.split('<section id="local-ai">', 1)[1].split('</section>', 1)[0]
+        self.assertIn('id="ai-reasoning-settings" class="hidden"', local_section)
+        self.assertIn('setReasoningVisible(Boolean(connection.connected))', page)
+        self.assertIn('class="reasoning-controls"', local_section)
+        self.assertIn('id="ai-reasoning-test"', local_section)
+        self.assertNotIn('$("ai-reasoning").value = "default"', page)
         self.assertIn('value="none"', page)
         self.assertIn('/ai-refinement/cancel', page)
         self.assertNotIn('id="ai-original"', page)
@@ -279,6 +291,7 @@ class ServerPageTests(unittest.TestCase):
         self.assertIn('refreshProtectedData', protected_page)
         network_page = _index_page(local_llm_available=False)
         self.assertNotIn('id="local-ai"', network_page)
+        self.assertNotIn('id="ai-reasoning-settings"', network_page)
         self.assertNotIn('id="llm-api-key"', network_page)
         closed_network_page = _index_page(local_llm_over_network=True)
         self.assertIn('id="local-ai"', closed_network_page)
@@ -313,6 +326,12 @@ class ServerPageTests(unittest.TestCase):
                 self.assertNotIn("reasoning_effort", verified.json())
                 removed_preference = client.post("/api/local-llm/reasoning-effort")
                 self.assertEqual(removed_preference.status_code, 404)
+                checked = client.post("/api/local-llm/test-reasoning", json={"reasoning_effort": "high", "reasoning_effort_mode": "chat_template_kwargs"})
+                self.assertEqual(checked.status_code, 200)
+                self.assertIn("선택한 강도가 실제 적용됐는지는 확인할 수 없습니다", checked.json()["message"])
+                self.assertEqual(FakeLocalLLMClient.last_reasoning_check, ("talktracker-test", "high", "chat_template_kwargs"))
+                invalid = client.post("/api/local-llm/test-reasoning", json={"reasoning_effort": [], "reasoning_effort_mode": "top_level"})
+                self.assertEqual(invalid.status_code, 422)
 
                 network_server = client.post(
                     "/api/local-llm/models",
@@ -370,6 +389,7 @@ class ServerPageTests(unittest.TestCase):
                         json={
                             "selection": {"refined": True, "summary": False},
                             "reasoning_effort": "none",
+                            "reasoning_effort_mode": "chat_template_kwargs",
                             "background": "프로젝트 회의",
                             "speaker_guides": [{"speaker": "화자 1", "display_name": "손태영", "guidance": "프로젝트 매니저"}],
                         },
@@ -390,6 +410,7 @@ class ServerPageTests(unittest.TestCase):
                     self.assertNotIn("summary", sections)
                     self.assertNotIn("프로젝트 매니저", str(status_payload))
                     self.assertEqual(FakeLocalLLMClient.last_completion["reasoning_effort"], "none")
+                    self.assertEqual(FakeLocalLLMClient.last_completion["reasoning_effort_mode"], "chat_template_kwargs")
                     self.assertFalse(FakeLocalLLMClient.last_completion["allow_reasoning_effort_fallback"])
                     summary_started = client.post(
                         f"/api/jobs/{job.id}/ai-refinement",

@@ -156,6 +156,7 @@ class TalkTrackerApp(tk.Tk):
         self.ai_include_refined = tk.BooleanVar(value=False)
         self.ai_include_summary = tk.BooleanVar(value=False)
         self.ai_reasoning_effort = tk.StringVar(value="기본 (서버 설정)")
+        self.ai_reasoning_mode = tk.StringVar(value="일반 방식")
         self.ai_status_text = tk.StringVar(value="분석 전에도 만들 결과와 안내를 미리 선택할 수 있습니다.")
         self.ai_elapsed_text = tk.StringVar(value="")
         self.result_view_key = tk.StringVar(value="")
@@ -1479,29 +1480,34 @@ class TalkTrackerApp(tk.Tk):
 
         reasoning = tk.Frame(self.ai_refinement_frame, bg="#F7FBF9")
         reasoning.grid(row=3, column=0, sticky="ew", pady=(9, 0))
+        reasoning_controls = tk.Frame(reasoning, bg="#F7FBF9")
+        reasoning_controls.pack(fill="x")
         tk.Label(
-            reasoning,
+            reasoning_controls,
             text="추론 강도",
             bg="#F7FBF9",
             fg=self.INK,
             font=("Segoe UI", 9, "bold"),
         ).pack(side="left", padx=(0, 9))
         self.ai_reasoning_selector = ttk.Combobox(
-            reasoning,
+            reasoning_controls,
             textvariable=self.ai_reasoning_effort,
-            values=("기본 (서버 설정)", "medium", "low", "none"),
+            values=("기본 (서버 설정)", "high", "medium", "low", "minimal", "none", "off"),
             state="readonly",
             width=18,
         )
         self.ai_reasoning_selector.pack(side="left")
+        self.ai_reasoning_mode_selector = ttk.Combobox(reasoning_controls, textvariable=self.ai_reasoning_mode, values=("일반 방식", "모델 설정 방식"), state="readonly", width=16)
+        self.ai_reasoning_mode_selector.pack(side="left", padx=(8, 0))
+        self.ai_reasoning_test_button = ttk.Button(reasoning_controls, text="요청 확인", command=self.test_ai_reasoning)
+        self.ai_reasoning_test_button.pack(side="left", padx=(8, 0))
         tk.Label(
             reasoning,
-            text="기본은 서버 설정을 그대로 사용합니다. 선택값은 이번 요청에만 적용하며 자동 변경·재시도하지 않습니다.",
-            bg="#F7FBF9",
-            fg=self.MUTED,
-            font=("Segoe UI", 8),
-            justify="left",
-        ).pack(side="left", padx=(10, 0))
+            text="모델과 서버에 따라 지원하는 설정이 다릅니다.",
+            bg="#F7FBF9", fg=self.MUTED, font=("Segoe UI", 8), anchor="w", justify="left", wraplength=720,
+        ).pack(fill="x", pady=(5, 0))
+        for selector in (self.ai_reasoning_selector, self.ai_reasoning_mode_selector):
+            selector.bind("<<ComboboxSelected>>", lambda _event: self.ai_status_text.set("설정을 바꿨습니다. 요청 확인을 다시 눌러 주세요."))
 
         self.ai_context_frame = tk.Frame(self.ai_refinement_frame, bg="#F7FBF9")
         self.ai_context_frame.grid(row=4, column=0, sticky="ew", pady=(10, 0))
@@ -1612,6 +1618,8 @@ class TalkTrackerApp(tk.Tk):
         for button in getattr(self, "ai_choice_buttons", []):
             button.configure(state=input_state)
         self.ai_reasoning_selector.configure(state="disabled" if self.ai_refinement_running else "readonly")
+        self.ai_reasoning_mode_selector.configure(state="disabled" if self.ai_refinement_running else "readonly")
+        self.ai_reasoning_test_button.configure(state="disabled" if self.ai_refinement_running else "normal")
         self.ai_background_input.configure(
             state=input_state,
             takefocus=not self.ai_refinement_running,
@@ -1737,6 +1745,41 @@ class TalkTrackerApp(tk.Tk):
         self.ai_speaker_names.clear()
         self.ai_speaker_guides.clear()
 
+    def test_ai_reasoning(self) -> None:
+        try:
+            client = self.llm_connection_manager.active_client()
+            model = self.llm_connection_manager.snapshot().settings.model
+        except LocalLLMError as error:
+            messagebox.showwarning(WINDOW_TITLE, str(error))
+            return
+        effort = self.ai_reasoning_effort.get()
+        effort = "default" if effort == "기본 (서버 설정)" else effort
+        mode = "chat_template_kwargs" if self.ai_reasoning_mode.get() == "모델 설정 방식" else "top_level"
+        self.ai_reasoning_test_button.configure(state="disabled")
+        self.ai_status_text.set("선택한 추론 설정으로 짧은 요청을 보내고 있습니다…")
+
+        def worker() -> None:
+            try:
+                client.test_reasoning_effort(model, effort, mode)
+                if effort == "default":
+                    message = "서버가 요청에 응답했습니다. 추론 강도는 서버 기본 설정을 따릅니다."
+                else:
+                    message = "서버가 요청에 응답했습니다. 선택한 강도가 실제 적용됐는지는 확인할 수 없습니다."
+            except LocalLLMError as error:
+                message = str(error)
+            self.after(0, lambda: finish(message))
+
+        def finish(message: str) -> None:
+            self.ai_reasoning_test_button.configure(state="normal" if not self.ai_refinement_running else "disabled")
+            current_effort = self.ai_reasoning_effort.get()
+            current_effort = "default" if current_effort == "기본 (서버 설정)" else current_effort
+            current_mode = "chat_template_kwargs" if self.ai_reasoning_mode.get() == "모델 설정 방식" else "top_level"
+            if (current_effort, current_mode) != (effort, mode):
+                message = "설정을 바꿨습니다. 요청 확인을 다시 눌러 주세요."
+            self.ai_status_text.set(message)
+
+        Thread(target=worker, daemon=True).start()
+
     def start_ai_refinement(self) -> None:
         if not self.current_result or not self.analysis_ready:
             messagebox.showinfo(WINDOW_TITLE, "음성 분석이 끝난 뒤 AI로 결과를 만들 수 있습니다.")
@@ -1757,12 +1800,8 @@ class TalkTrackerApp(tk.Tk):
             return
         request = AIRefinementRequest(
             selection=selection,
-            reasoning_effort={
-                "기본 (서버 설정)": "default",
-                "medium": "medium",
-                "low": "low",
-                "none": "none",
-            }.get(self.ai_reasoning_effort.get(), "default"),
+            reasoning_effort="default" if self.ai_reasoning_effort.get() == "기본 (서버 설정)" else self.ai_reasoning_effort.get(),
+            reasoning_effort_mode="chat_template_kwargs" if self.ai_reasoning_mode.get() == "모델 설정 방식" else "top_level",
             background=self.ai_background_input.get("1.0", "end-1c"),
             speaker_guides=tuple(
                 SpeakerGuide(

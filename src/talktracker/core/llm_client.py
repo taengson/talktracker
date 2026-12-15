@@ -182,6 +182,22 @@ class OpenAICompatibleLocalClient:
             supported_reasoning_efforts=tuple(supported_reasoning_efforts),
         )
 
+    def test_reasoning_effort(self, model: str, effort: str, mode: str) -> str:
+        """Check request acceptance; servers may silently ignore optional fields."""
+        if effort not in {"default", "high", "medium", "low", "minimal", "none", "off"} or mode not in {"top_level", "chat_template_kwargs"}:
+            raise LocalLLMError("추론 강도 또는 전달 방식이 올바르지 않습니다.")
+        body: dict[str, Any] = {"model": model, "messages": [{"role": "user", "content": "Reply with OK."}], "max_tokens": 64, "stream": False}
+        if effort != "default":
+            if mode == "top_level":
+                body["reasoning_effort"] = effort
+            else:
+                body["chat_template_kwargs"] = {"reasoning_effort": effort}
+        payload = self._request_json("POST", "chat/completions", body=body, timeout_seconds=max(self.timeout_seconds, 120.0))
+        choices = payload.get("choices")
+        if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict) or not isinstance(choices[0].get("message"), dict):
+            raise LocalLLMResponseError("추론 강도 확인 응답 형식이 올바르지 않습니다.")
+        return str(choices[0]["message"].get("content") or "").strip()[:160]
+
     def create_chat_completion(
         self,
         model: str,
@@ -191,6 +207,7 @@ class OpenAICompatibleLocalClient:
         max_tokens: int | None = 1_024,
         json_mode: bool = False,
         reasoning_effort: str | None = None,
+        reasoning_effort_mode: str = "top_level",
         reasoning_effort_retry_levels: tuple[str, ...] = (),
         retry_on_length: bool = False,
         on_length_retry: Callable[[int, int], None] | None = None,
@@ -237,7 +254,12 @@ class OpenAICompatibleLocalClient:
             # natural-language prompt.
             body["response_format"] = {"type": "json_object"}
         if reasoning_effort:
-            body["reasoning_effort"] = reasoning_effort
+            if reasoning_effort_mode == "chat_template_kwargs":
+                body["chat_template_kwargs"] = {"reasoning_effort": reasoning_effort}
+            elif reasoning_effort_mode == "top_level":
+                body["reasoning_effort"] = reasoning_effort
+            else:
+                raise LocalLLMError("추론 강도 전달 방식을 확인해 주세요.")
         try:
             response = self._open_completion_response(body)
         except LocalLLMHTTPError as error:
@@ -263,13 +285,14 @@ class OpenAICompatibleLocalClient:
                 if not allow_reasoning_effort_fallback:
                     raise LocalLLMError(
                         f"로컬 AI 서버가 선택한 추론 강도({reasoning_effort})를 지원하지 않습니다. "
-                        "기본, medium, low, none 중 서버에서 지원하는 값을 선택해 주세요."
+                        "서버에서 지원하는 값과 전달 방식을 선택해 주세요."
                     ) from error
                 # ``reasoning_effort`` is used by current Qwen services but is
                 # not implemented by every OpenAI-compatible local server.
                 # Keep the user's work moving on those servers by falling back
                 # to the same prompt without this optional instruction.
                 fallback_body.pop("reasoning_effort", None)
+                fallback_body.pop("chat_template_kwargs", None)
                 response = self._open_completion_response(fallback_body)
                 reasoning_effort = None
                 remaining_reasoning_effort_levels = ()
@@ -358,6 +381,7 @@ class OpenAICompatibleLocalClient:
                     max_tokens=retry_tokens,
                     json_mode=json_mode,
                     reasoning_effort=reasoning_effort,
+                    reasoning_effort_mode=reasoning_effort_mode,
                     reasoning_effort_retry_levels=reasoning_effort_retry_levels,
                     retry_on_length=True,
                     on_length_retry=on_length_retry,
@@ -386,6 +410,7 @@ class OpenAICompatibleLocalClient:
                     max_tokens=requested_tokens,
                     json_mode=json_mode,
                     reasoning_effort=next_effort,
+                    reasoning_effort_mode=reasoning_effort_mode,
                     reasoning_effort_retry_levels=reasoning_effort_retry_levels,
                     retry_on_length=True,
                     on_length_retry=on_length_retry,

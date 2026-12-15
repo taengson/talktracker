@@ -254,7 +254,8 @@ class TranscriptRefinerTests(unittest.TestCase):
         self.assertTrue(all("[첨부 파일:" in request["messages"][0]["content"] for request in client.requests))
         self.assertTrue(all("[첨부 파일 끝]" in request["messages"][0]["content"] for request in client.requests))
         self.assertTrue(all("[사용자 요청]" in request["messages"][0]["content"] for request in client.requests))
-        self.assertTrue(all("네 다음주 까지 초안 준비 할게요" in request["messages"][0]["content"] for request in client.requests))
+        self.assertIn("네 다음주 까지 초안 준비 할게요", client.requests[0]["messages"][0]["content"])
+        self.assertIn("네, 다음 주까지 초안을 준비할게요.", client.requests[1]["messages"][0]["content"])
         self.assertEqual(result.refined_text_by_segment_id, {})
         self.assertIn("다음 주까지 초안을 준비할게요.", render_refined_conversation(_analysis(), result))
         self.assertIn("초안 준비와 일정 확인", render_result_summary(result))
@@ -437,8 +438,22 @@ class TranscriptRefinerTests(unittest.TestCase):
         self.assertEqual(client.request["reasoning_effort_retry_levels"], ())
         self.assertFalse(client.request["allow_reasoning_effort_fallback"])
 
+    def test_document_requests_pass_selected_reasoning_transport(self) -> None:
+        client = _DocumentFakeClient()
+        request = AIRefinementRequest(
+            selection=ResultSelection(refined=True, summary=True),
+            reasoning_effort="high",
+            reasoning_effort_mode="chat_template_kwargs",
+        )
+        TranscriptRefiner(client).refine(_analysis(), request, model="qwen4")
+        self.assertEqual(len(client.requests), 2)
+        for sent in client.requests:
+            self.assertEqual(sent["reasoning_effort"], "high")
+            self.assertEqual(sent["reasoning_effort_mode"], "chat_template_kwargs")
+            self.assertFalse(sent["allow_reasoning_effort_fallback"])
+
     def test_request_rejects_an_unknown_reasoning_effort(self) -> None:
-        with self.assertRaisesRegex(RefinementError, "기본, medium, low, none"):
+        with self.assertRaisesRegex(RefinementError, "추론 강도는 기본"):
             AIRefinementRequest(
                 selection=ResultSelection(refined=True),
                 reasoning_effort="xhigh",

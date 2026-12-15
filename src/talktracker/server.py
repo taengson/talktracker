@@ -104,11 +104,13 @@ async def _read_refinement_request(request: Request) -> AIRefinementRequest:
     background = payload.get("background", "")
     guides_raw = payload.get("speaker_guides", [])
     reasoning_effort = payload.get("reasoning_effort", REASONING_EFFORT_DEFAULT)
+    reasoning_effort_mode = payload.get("reasoning_effort_mode", "top_level")
     if (
         not isinstance(background, str)
         or len(background) > 20_000
         or not isinstance(guides_raw, list)
         or len(guides_raw) > 100
+        or reasoning_effort_mode not in ("top_level", "chat_template_kwargs")
         or not isinstance(reasoning_effort, str)
         or reasoning_effort.strip().lower() not in REASONING_EFFORT_CHOICES
     ):
@@ -130,6 +132,7 @@ async def _read_refinement_request(request: Request) -> AIRefinementRequest:
             background=background,
             speaker_guides=tuple(guides),
             reasoning_effort=reasoning_effort,
+            reasoning_effort_mode=reasoning_effort_mode,
         ).normalized()
     except RefinementError as error:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(error)) from error
@@ -320,6 +323,7 @@ def _index_page(
     button { padding:7px 15px; cursor:pointer; color:#fff; border-color:var(--teal); background:var(--teal); font-weight:700; }
     button.secondary { color:var(--ink); background:#fff; border-color:#a9bbb7; } button.danger { color:#fff; background:var(--danger); border-color:var(--danger); }
     button:disabled { opacity:.55; cursor:wait; } .grid { display:grid; grid-template-columns:1fr 1fr; gap:14px; } .actions { display:flex; gap:9px; align-items:center; margin-top:17px; } .field-label { display:block; margin:12px 0 5px; font-weight:650; }
+    .reasoning-controls { display:flex; flex-wrap:wrap; gap:8px 12px; align-items:end; } .reasoning-controls > div { flex:0 1 200px; } .reasoning-controls label { margin-top:0; } .reasoning-controls button { flex:none; }
     .hint { color:var(--muted); font-size:13px; } .notice { padding:10px 12px; border-radius:8px; background:var(--mint); color:#1e6655; } .error { color:var(--danger); background:#fbecec; }
     .hidden { display:none; } .progress { height:10px; overflow:hidden; border-radius:999px; background:#e6efed; } .progress > div { height:100%; width:0; background:var(--teal); transition:width .2s; } .activity { display:flex; gap:8px; align-items:center; } .activity-message { flex:1; } .elapsed { color:#47746a; font:700 12px ui-monospace,SFMono-Regular,Menlo,monospace; white-space:nowrap; } .ai-activity { margin-top:16px; } #ai-progress { margin-top:7px; } #ai-progress.running > div { width:34%; animation:ai-progress 1.2s ease-in-out infinite; } @keyframes ai-progress { from { transform:translateX(-120%); } to { transform:translateX(360%); } }
     dl { display:grid; grid-template-columns:126px 1fr; gap:6px 14px; margin:16px 0 0; } dt { color:var(--muted); } dd { margin:0; word-break:break-word; }
@@ -357,9 +361,6 @@ def _index_page(
       <label class="choice"><input id="ai-refined" type="checkbox"><span><strong>다듬은 대화</strong><span class="choice-description">AI가 말투와 오탈자를 다듬어 읽기 쉬운 대화로 만듭니다. 요약과 함께 선택할 수 있습니다.</span></span></label>
       <label class="choice"><input id="ai-summary" type="checkbox"><span><strong>요약</strong><span class="choice-description">AI가 핵심 내용, 결정 사항, 할 일을 짧게 정리합니다. 다듬은 대화와 함께 선택할 수 있습니다.</span></span></label>
     </div>
-    <label for="ai-reasoning">추론 강도</label>
-    <select id="ai-reasoning"><option value="default">기본 (서버 설정)</option><option value="medium">medium</option><option value="low">low</option><option value="none">none</option></select>
-    <p class="hint">기본은 서버의 모델 설정을 그대로 사용합니다. medium·low·none은 이번 결과 만들기 요청에만 적용하며, 자동으로 바꾸거나 다시 시도하지 않습니다.</p>
     <div id="ai-context" class="hidden">
       <label for="ai-background">대화의 목적·배경 안내 (선택)</label>
       <textarea id="ai-background" maxlength="20000" placeholder="회의 목적, 참여자 역할, 프로젝트명, 약어·고유명사를 자세히 적으면 전사 보정과 요약이 더 정확해집니다. 입력한 내용도 로컬 AI 서버에만 전달됩니다."></textarea>
@@ -430,7 +431,7 @@ def _index_page(
     }
   }
   function setAiInputsLocked(locked) {
-    ["ai-refined", "ai-summary", "ai-reasoning", "ai-background"].forEach((id) => $(id).disabled = locked);
+    ["ai-refined", "ai-summary", "ai-reasoning", "ai-reasoning-mode", "ai-reasoning-test", "ai-background"].forEach((id) => $(id).disabled = locked);
     $("ai-speaker-guides").querySelectorAll("input[data-speaker-name], input[data-speaker-guidance]").forEach((input) => input.disabled = locked);
   }
   function prepareAiControls(job) {
@@ -441,7 +442,6 @@ def _index_page(
     $("ai-results").innerHTML = "";
     $("ai-refined").checked = false;
     $("ai-summary").checked = false;
-    $("ai-reasoning").value = "default";
     $("ai-status").textContent = "원본 전사는 준비되었습니다. 다듬은 대화 또는 요약을 선택해 만들 수 있습니다.";
     const speakers = [...new Set((job.speaker_segments || []).map((segment) => String(segment.speaker)).filter(Boolean))];
     $("ai-speaker-guides").innerHTML = speakers.length ? `<label>화자 이름·역할 (선택)</label>${speakers.map((speaker) => `<div class="speaker-guide" data-speaker="${escapeHtml(speaker)}"><label>${escapeHtml(speaker)}</label><div class="speaker-guide-inputs"><input data-speaker-name type="text" maxlength="200" placeholder="표시 이름 · 예: 화자 A"><input data-speaker-guidance type="text" maxlength="2000" placeholder="역할·안내 · 예: 회의 진행"></div></div>`).join("")}` : "";
@@ -498,7 +498,7 @@ def _index_page(
     const selection = {refined:$("ai-refined").checked, summary:$("ai-summary").checked};
     if (!selection.refined && !selection.summary) throw new Error("다듬은 대화 또는 요약을 하나 이상 선택해 주세요.");
     const speaker_guides = [...$("ai-speaker-guides").querySelectorAll(".speaker-guide[data-speaker]")].map((row) => ({speaker:row.dataset.speaker, display_name:row.querySelector("input[data-speaker-name]").value, guidance:row.querySelector("input[data-speaker-guidance]").value}));
-    return {selection, reasoning_effort:$("ai-reasoning").value, background:$("ai-background").value, speaker_guides};
+    return {selection, reasoning_effort:$("ai-reasoning").value, reasoning_effort_mode:$("ai-reasoning-mode").value, background:$("ai-background").value, speaker_guides};
   }
   async function startAiRefinement() {
     if (!activeId) return;
@@ -569,6 +569,7 @@ def _index_page(
     if (includeModel) { input.model = $("llm-model").value.trim(); if (!input.model) throw new Error("연결을 확인할 모델을 선택하거나 직접 입력해 주세요."); }
     return input;
   }
+  function setReasoningVisible(connected) { $("ai-reasoning-settings").classList.toggle("hidden", !connected); }
   function setLlmBusy(value) { $("llm-load-models").disabled = value; $("llm-verify").disabled = value; ["llm-url","llm-api-key","llm-model"].forEach((id) => $(id).disabled = value); }
   async function loadLlmConnection() {
     try {
@@ -578,7 +579,8 @@ def _index_page(
       if (connection.model) $("llm-model").value = connection.model;
       setLlmRecentServers(connection.recent_base_urls || []);
       setLlmStatus(connection.message, false);
-    } catch (error) { setLlmStatus(error.message, true); }
+      setReasoningVisible(Boolean(connection.connected));
+    } catch (error) { setReasoningVisible(false); setLlmStatus(error.message, true); }
   }
   async function loadLlmModels() {
     setLlmBusy(true); setLlmStatus("모델 목록을 읽고 있습니다…");
@@ -586,20 +588,21 @@ def _index_page(
       const data = await request("/api/local-llm/models", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(llmInput())});
       const ids = data.models.map((model) => model.id);
       $("llm-model-options").innerHTML = ids.map((id) => `<option value="${escapeHtml(id)}">`).join("");
-      if (ids.length && !ids.includes($("llm-model").value.trim())) $("llm-model").value = ids[0];
+      if (ids.length && !ids.includes($("llm-model").value.trim())) { $("llm-model").value = ids[0]; setReasoningVisible(false); }
       setLlmStatus(ids.length ? `모델 ${ids.length}개를 불러왔습니다. 사용할 모델을 고른 뒤 연결 확인을 눌러 주세요.` : "서버가 모델 목록을 비워서 반환했습니다. 모델 ID를 직접 입력해 주세요.");
     } catch (error) { setLlmStatus(error.message, true); } finally { setLlmBusy(false); }
   }
   async function verifyLlmConnection() {
     let input;
     try { input = llmInput(true); } catch (error) { setLlmStatus(error.message, true); return; }
-    setLlmBusy(true); setLlmStatus("선택한 모델에 짧은 연결 요청을 보내고 있습니다…");
+    setReasoningVisible(false); setLlmBusy(true); setLlmStatus("선택한 모델에 짧은 연결 요청을 보내고 있습니다…");
     try {
       const connection = await request("/api/local-llm/verify", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(input)});
       const suffix = connection.response_preview ? ` 응답: ${connection.response_preview}` : "";
       setLlmStatus(`연결되었습니다. 선택한 모델이 짧은 요청을 처리했습니다. 결과 만들기에서 이번 요청의 추론 강도를 선택할 수 있습니다.${suffix}`);
       setLlmRecentServers(connection.recent_base_urls || []);
       $("llm-api-key").value = "";
+      setReasoningVisible(Boolean(connection.connected));
     } catch (error) { setLlmStatus(error.message, true); } finally { setLlmBusy(false); }
   }
   async function loadProfiles() {
@@ -618,6 +621,15 @@ def _index_page(
     catch (error) { $("upload-status").textContent = error.message; }
   }
   async function loadJobs() { try { const data = await request("/api/jobs"); $("jobs").innerHTML = data.jobs.length ? data.jobs.slice(0,12).map((job) => `<div class="job"><strong>${escapeHtml(job.source_name)}</strong><br><span class="hint">${escapeHtml(job.state)} · ${job.progress}% · ${escapeHtml(job.message)}</span></div>`).join("") : "아직 요청한 작업이 없습니다."; } catch (error) { $("jobs").textContent = error.message; } }
+  ["ai-reasoning", "ai-reasoning-mode"].forEach((id) => $(id)?.addEventListener("change", () => { $("ai-reasoning-test-status").textContent = "설정을 바꿨습니다. 요청 확인을 다시 눌러 주세요."; }));
+  $("ai-reasoning-test")?.addEventListener("click", async () => {
+    const button = $("ai-reasoning-test"); const effort = $("ai-reasoning").value; const mode = $("ai-reasoning-mode").value; button.disabled = true; $("ai-reasoning-test-status").textContent = "짧은 요청을 보내고 있습니다…";
+    try {
+      const data = await request("/api/local-llm/test-reasoning", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({reasoning_effort:effort, reasoning_effort_mode:mode})});
+      $("ai-reasoning-test-status").textContent = effort === $("ai-reasoning").value && mode === $("ai-reasoning-mode").value ? data.message : "설정을 바꿨습니다. 요청 확인을 다시 눌러 주세요.";
+    } catch (error) { $("ai-reasoning-test-status").textContent = error.message; } finally { button.disabled = aiRefinementActive; }
+  });
+  ["llm-url", "llm-model", "llm-api-key"].forEach((id) => $(id)?.addEventListener("input", () => setReasoningVisible(false)));
   $("llm-load-models")?.addEventListener("click", loadLlmModels);
   $("llm-verify")?.addEventListener("click", verifyLlmConnection);
   ["ai-refined","ai-summary"].forEach((id) => $(id).addEventListener("change", updateAiContext));
@@ -642,6 +654,18 @@ def _index_page(
     <div class="grid"><div><label for="llm-model">모델</label><input id="llm-model" type="text" list="llm-model-options" placeholder="모델 불러오기 또는 직접 입력"><datalist id="llm-model-options"></datalist></div>
     <div class="actions"><button id="llm-load-models" class="secondary" type="button">모델 불러오기</button><button id="llm-verify" type="button">연결 확인</button></div></div>
     <p id="llm-status" class="notice">로컬 AI 연결 상태를 확인하고 있습니다…</p>
+    <div id="ai-reasoning-settings" class="hidden">
+      <h3>추론 설정</h3>
+      <div class="reasoning-controls">
+        <div><label for="ai-reasoning">추론 강도</label>
+        <select id="ai-reasoning"><option value="default">기본 (서버 설정)</option><option value="high">high</option><option value="medium">medium</option><option value="low">low</option><option value="minimal">minimal</option><option value="none">none</option><option value="off">off</option></select></div>
+        <div><label for="ai-reasoning-mode">설정 전달 방식</label>
+        <select id="ai-reasoning-mode"><option value="top_level">일반 방식</option><option value="chat_template_kwargs">모델 설정 방식</option></select></div>
+        <button id="ai-reasoning-test" type="button" class="secondary">요청 확인</button>
+      </div>
+      <span id="ai-reasoning-test-status" class="hint" role="status"></span>
+      <p class="hint">모델과 서버에 따라 지원하는 설정이 다릅니다.</p>
+    </div>
   </section>
     """.replace("__LOCAL_LLM_NETWORK_NOTICE__", local_llm_network_notice) if local_llm_available else ""
     token_section = """
@@ -816,6 +840,25 @@ def create_app(
         payload = local_llm_payload()
         payload.update({"model": result.model, "response_preview": result.response_preview})
         return payload
+
+    @app.post("/api/local-llm/test-reasoning")
+    async def test_local_llm_reasoning(request: Request, _: None = Depends(require_access), _local: None = Depends(require_local_llm)) -> dict[str, str]:
+        try:
+            payload = await request.json()
+            if not isinstance(payload, dict):
+                raise LocalLLMError("추론 강도 입력 형식이 올바르지 않습니다.")
+            effort = payload.get("reasoning_effort", "default")
+            mode = payload.get("reasoning_effort_mode", "top_level")
+            if not isinstance(effort, str) or not isinstance(mode, str):
+                raise LocalLLMError("추론 강도 입력 형식이 올바르지 않습니다.")
+            client = local_llm_manager.active_client()
+            model = local_llm_manager.snapshot().settings.model
+            await asyncio.to_thread(client.test_reasoning_effort, model, effort, mode)
+        except (LocalLLMError, ValueError) as error:
+            raise HTTPException(status_code=422, detail=str(error)) from error
+        if effort == "default":
+            return {"message": "서버가 요청에 응답했습니다. 추론 강도는 서버 기본 설정을 따릅니다."}
+        return {"message": "서버가 요청에 응답했습니다. 선택한 강도가 실제 적용됐는지는 확인할 수 없습니다."}
 
     @app.get("/api/jobs/{job_id}/ai-refinement")
     def ai_refinement_status(
