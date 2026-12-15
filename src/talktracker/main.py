@@ -1730,7 +1730,6 @@ class TalkTrackerApp(tk.Tk):
         self.ai_progress.grid_remove()
         self.ai_include_refined.set(False)
         self.ai_include_summary.set(False)
-        self.ai_reasoning_effort.set("기본 (서버 설정)")
         self.ai_background_input.configure(state="normal")
         self.ai_background_input.delete("1.0", "end")
         self.ai_status_text.set("분석 전에도 만들 결과와 안내를 미리 선택할 수 있습니다.")

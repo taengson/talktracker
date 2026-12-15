@@ -4,6 +4,7 @@ import json
 import time
 import unittest
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 from talktracker.core.analysis import AnalysisResult, Utterance
 from talktracker.core.attachment_content import MAX_ATTACHMENT_FILE_BYTES
@@ -26,6 +27,7 @@ from talktracker.core.refinement import (
     _temporary_transcript_document,
 )
 from talktracker.core.workflow import AIRefinementManager
+from talktracker.main import TalkTrackerApp
 
 
 class _FakeClient:
@@ -230,6 +232,27 @@ def _analysis() -> AnalysisResult:
         ],
         whisper_profile="빠른 전사",
     )
+
+
+class DesktopReasoningSettingsTests(unittest.TestCase):
+    def test_reset_for_new_analysis_preserves_reasoning_settings(self) -> None:
+        effort = Mock()
+        mode = Mock()
+        app = SimpleNamespace(
+            ai_reasoning_effort=effort,
+            ai_reasoning_mode=mode,
+            ai_elapsed_text=Mock(), ai_progress=Mock(),
+            ai_include_refined=Mock(), ai_include_summary=Mock(),
+            ai_background_input=Mock(), ai_status_text=Mock(),
+            _rebuild_ai_speaker_guides_placeholder=Mock(),
+            _set_ai_controls_enabled=Mock(), _toggle_ai_context=Mock(),
+            _refresh_result_views=Mock(),
+        )
+        TalkTrackerApp._reset_ai_refinement(app)
+        effort.set.assert_not_called()
+        mode.set.assert_not_called()
+        app.ai_include_refined.set.assert_called_once_with(False)
+        app.ai_include_summary.set.assert_called_once_with(False)
 
 
 class TranscriptRefinerTests(unittest.TestCase):
